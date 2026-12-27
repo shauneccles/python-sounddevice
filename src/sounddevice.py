@@ -104,6 +104,10 @@ _sampleformats: ... = {
 
 _initialized = 0
 _last_callback = None
+# PortAudio doesn't lock its global state (e.g. the list of open streams).
+# This is an RLock because the garbage collector can run a __del__() method
+# that closes a stream while the lock is held by the same thread.
+_portaudio_lock = _threading.RLock()
 
 
 def play(data, samplerate=None, mapping=None, blocking=False, loop=False,
@@ -919,10 +923,11 @@ class _StreamBase:
         if userdata is None:
             userdata = _ffi.NULL
         self._ptr = _ffi.new('PaStream**')
-        _check(_lib.Pa_OpenStream(self._ptr, iparameters, oparameters,
-                                  samplerate, blocksize, stream_flags,
-                                  callback_ptr, userdata),
-               f'Error opening {self.__class__.__name__}')
+        with _portaudio_lock:
+            _check(_lib.Pa_OpenStream(self._ptr, iparameters, oparameters,
+                                      samplerate, blocksize, stream_flags,
+                                      callback_ptr, userdata),
+                   f'Error opening {self.__class__.__name__}')
 
         # dereference PaStream** --> PaStream*
         self._ptr = self._ptr[0]
@@ -1192,9 +1197,14 @@ class _StreamBase:
         as if `abort()` had been called.
 
         """
+        # NB: The two locks must not be held at the same time. This could cause a
+        #     deadlock if the garbage collector runs a __del__() method that
+        #     closes a stream while one of the locks is held.
         with self._lock:
-            err = _lib.Pa_CloseStream(self._ptr)
+            ptr = self._ptr
             self._ptr = _ffi.NULL
+        with _portaudio_lock:
+            err = _lib.Pa_CloseStream(ptr)
         if not ignore_errors:
             _check(err, 'Error closing stream')
 
@@ -2998,22 +3008,23 @@ def _initialize():
     is automatically called with the ``import sounddevice`` statement.
 
     """
-    old_stderr = None
-    try:
-        old_stderr = _os.dup(2)
-        devnull = _os.open(_os.devnull, _os.O_WRONLY)
-        _os.dup2(devnull, 2)
-        _os.close(devnull)
-    except OSError:
-        pass
-    try:
-        _check(_lib.Pa_Initialize(), 'Error initializing PortAudio')
-        global _initialized
-        _initialized += 1
-    finally:
-        if old_stderr is not None:
-            _os.dup2(old_stderr, 2)
-            _os.close(old_stderr)
+    global _initialized
+    with _portaudio_lock:
+        old_stderr = None
+        try:
+            old_stderr = _os.dup(2)
+            devnull = _os.open(_os.devnull, _os.O_WRONLY)
+            _os.dup2(devnull, 2)
+            _os.close(devnull)
+        except OSError:
+            pass
+        try:
+            _check(_lib.Pa_Initialize(), 'Error initializing PortAudio')
+            _initialized += 1
+        finally:
+            if old_stderr is not None:
+                _os.dup2(old_stderr, 2)
+                _os.close(old_stderr)
 
 
 def _terminate():
@@ -3023,8 +3034,9 @@ def _terminate():
 
     """
     global _initialized
-    _check(_lib.Pa_Terminate(), 'Error terminating PortAudio')
-    _initialized -= 1
+    with _portaudio_lock:
+        _check(_lib.Pa_Terminate(), 'Error terminating PortAudio')
+        _initialized -= 1
 
 
 def _exit_handler():
