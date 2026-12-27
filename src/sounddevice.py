@@ -2294,6 +2294,9 @@ class PortAudioError(Exception):
             host_api, hosterror_code, hosterror_text = self.args[2]
             if host_api == _lib.paHostApiNotFound:
                 hostname = '<host API not found>'
+            elif host_api == _lib.paNotInitialized:
+                # The name is only available if PortAudio is initialized
+                hostname = 'host API'
             elif host_api < 0:
                 hostname = f'<error getting host API: {host_api}>'
             else:
