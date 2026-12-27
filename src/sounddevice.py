@@ -1197,9 +1197,14 @@ class _StreamBase:
         as if `abort()` had been called.
 
         """
-        with self._lock, _portaudio_lock:
-            err = _lib.Pa_CloseStream(self._ptr)
+        # NB: The two locks must not be held at the same time. This could cause a
+        #     deadlock if the garbage collector runs a __del__() method that
+        #     closes a stream while one of the locks is held.
+        with self._lock:
+            ptr = self._ptr
             self._ptr = _ffi.NULL
+        with _portaudio_lock:
+            err = _lib.Pa_CloseStream(ptr)
         if not ignore_errors:
             _check(err, 'Error closing stream')
 
