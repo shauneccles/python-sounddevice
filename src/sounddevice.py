@@ -104,6 +104,7 @@ _sampleformats: ... = {
 
 _initialized = 0
 _last_callback = None
+_play_lock = _threading.RLock()  # Makes replacing _last_callback atomic
 
 
 def play(data, samplerate=None, mapping=None, blocking=False, loop=False,
@@ -416,11 +417,12 @@ def stop(ignore_errors=True):
     `OutputStream`, `RawStream`, `RawInputStream`, `RawOutputStream`.
 
     """
-    if _last_callback:
-        # Calling stop() before close() is necessary for older PortAudio
-        # versions, see issue #87:
-        _last_callback.stream.stop(ignore_errors)
-        _last_callback.stream.close(ignore_errors)
+    with _play_lock:
+        if _last_callback:
+            # Calling stop() before close() is necessary for older PortAudio
+            # versions, see issue #87:
+            _last_callback.stream.stop(ignore_errors)
+            _last_callback.stream.close(ignore_errors)
 
 
 def get_status():
@@ -2730,21 +2732,22 @@ class _CallbackContext:
 
     def start_stream(self, StreamClass, samplerate, channels, dtype, callback,
                      blocking, **kwargs):
-        stop()  # Stop previous playback/recording
-        self.stream = StreamClass(samplerate=samplerate,
-                                  channels=channels,
-                                  dtype=dtype,
-                                  callback=callback,
-                                  finished_callback=self.finished_callback,
-                                  **kwargs)
-        try:
-            self.stream.start()
-        except Exception:
-            # The user has no reference to the stream and cannot close it
-            self.stream.close()
-            raise
         global _last_callback
-        _last_callback = self
+        with _play_lock:
+            stop()  # Stop previous playback/recording
+            self.stream = StreamClass(samplerate=samplerate,
+                                      channels=channels,
+                                      dtype=dtype,
+                                      callback=callback,
+                                      finished_callback=self.finished_callback,
+                                      **kwargs)
+            try:
+                self.stream.start()
+            except Exception:
+                # The user has no reference to the stream and cannot close it
+                self.stream.close()
+                raise
+            _last_callback = self
         if blocking:
             self.wait()
 
